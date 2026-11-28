@@ -10,7 +10,7 @@ from fastapi import FastAPI, Header, HTTPException, Path, Query, Request, Respon
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, Field, SecretStr
 from starlette.middleware.base import RequestResponseEndpoint
 
 from careeros_resume.application.drafts import (
@@ -20,6 +20,7 @@ from careeros_resume.application.drafts import (
     SourceUnavailable,
 )
 from careeros_resume.application.exports import MEDIA_TYPES, ResumeExports
+from careeros_resume.application.recommendations import RecommendationFailure, RecommendationResumes
 from careeros_resume.application.versions import (
     Actor,
     Denied,
@@ -30,11 +31,15 @@ from careeros_resume.application.versions import (
 )
 from careeros_resume.domain.draft import DraftRequest, ResumeDraft
 from careeros_resume.domain.version import (
+    ApprovalRequest,
     ArtifactFormat,
     Contract,
+    MissingRequirement,
+    RecommendationPins,
     Registration,
     Version,
     VersionPage,
+    VersionReview,
 )
 
 log = logging.getLogger("careeros.resume")
@@ -58,6 +63,10 @@ class Problem(Contract):
     status: int
     detail: str
     correlation_id: UUID
+    code: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    missing_requirements: tuple[MissingRequirement, ...] = Field(
+        default=(), exclude_if=lambda value: not value
+    )
 
 
 details = {
@@ -75,18 +84,30 @@ def error_docs(*statuses: int) -> dict[int | str, dict[str, Any]]:
     return {
         status: {
             "description": details[status],
-            "content": {"application/problem+json": {"schema": Problem.model_json_schema()}},
+            "model": Problem,
+            "content": {
+                "application/problem+json": {"schema": {"$ref": "#/components/schemas/Problem"}}
+            },
         }
         for status in statuses
     }
 
 
-def problem(request: Request, status: int, headers: dict[str, str] | None = None) -> Response:
+def problem(
+    request: Request,
+    status: int,
+    headers: dict[str, str] | None = None,
+    *,
+    code: str | None = None,
+    missing: tuple[MissingRequirement, ...] = (),
+) -> Response:
     body = Problem(
         title=HTTPStatus(status).phrase,
         status=status,
         detail=details.get(status, "The request could not be completed."),
         correlation_id=request.state.correlation_id,
+        code=code,
+        missing_requirements=missing,
     )
     return JSONResponse(
         body.model_dump(mode="json", by_alias=True),
@@ -104,6 +125,7 @@ def create_app(
     *,
     drafts: GenerateDraft | None = None,
     exports: ResumeExports | None = None,
+    recommended: RecommendationResumes | None = None,
 ) -> FastAPI:
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -148,6 +170,10 @@ def create_app(
     @app.exception_handler(RegistrationConflict)
     async def conflict(request: Request, _: RegistrationConflict) -> Response:
         return problem(request, 409)
+
+    @app.exception_handler(RecommendationFailure)
+    async def recommendation_failure(request: Request, exc: RecommendationFailure) -> Response:
+        return problem(request, exc.status, code=exc.code, missing=exc.missing)
 
     @app.exception_handler(DraftInputInvalid)
     async def invalid_draft(request: Request, _: DraftInputInvalid) -> Response:
@@ -194,6 +220,65 @@ def create_app(
             raise HTTPException(503)
         actor, credential = session
         return drafts.execute(actor, credential, body, request.state.correlation_id)
+
+    @app.post(
+        "/v1/recommendation-resumes",
+        status_code=201,
+        responses={200: {"model": Version}, **error_docs(401, 403, 404, 409, 422, 502, 503)},
+    )
+    def recommend_resume(
+        body: RecommendationPins,
+        request: Request,
+        response: Response,
+        key: Annotated[UUID, Header(alias="Idempotency-Key")],
+        session: Annotated[tuple[Actor, SecretStr], Security(authenticate_session)],
+    ) -> Version:
+        if recommended is None:
+            raise HTTPException(503)
+        actor, credential = session
+        version, created = recommended.create(
+            actor, credential, body, key, request.state.correlation_id
+        )
+        response.status_code = 201 if created else 200
+        response.headers["Location"] = (
+            f"/v1/resumes/{version.resume_id}/versions/{version.version}/review"
+        )
+        return version
+
+    @app.get(
+        "/v1/resumes/{resume_id}/versions/{number}/review",
+        responses=error_docs(401, 403, 404, 422, 502, 503),
+    )
+    def review_resume(
+        resume_id: UUID,
+        number: Number,
+        request: Request,
+        session: Annotated[tuple[Actor, SecretStr], Security(authenticate_session)],
+    ) -> VersionReview:
+        if recommended is None:
+            raise HTTPException(503)
+        actor, credential = session
+        return recommended.review(
+            actor, credential, resume_id, number, request.state.correlation_id
+        )
+
+    @app.post(
+        "/v1/resumes/{resume_id}/versions/{number}/approval",
+        responses=error_docs(401, 403, 404, 409, 422, 502, 503),
+    )
+    def approve_resume(
+        resume_id: UUID,
+        number: Number,
+        body: ApprovalRequest,
+        request: Request,
+        session: Annotated[tuple[Actor, SecretStr], Security(authenticate_session)],
+    ) -> VersionReview:
+        if recommended is None:
+            raise HTTPException(503)
+        actor, credential = session
+        return recommended.approve(
+            actor, credential, resume_id, number, body, request.state.correlation_id
+        )
 
     @app.post(
         "/v1/resumes/{resume_id}/exports",

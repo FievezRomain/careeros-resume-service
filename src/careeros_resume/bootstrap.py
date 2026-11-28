@@ -18,6 +18,7 @@ from careeros_resume.adapters.postgresql.migrations.runner import DatabaseSettin
 from careeros_resume.adapters.postgresql.store import SqlVersions
 from careeros_resume.application.drafts import GenerateDraft
 from careeros_resume.application.exports import ResumeExports
+from careeros_resume.application.recommendations import RecommendationResumes
 from careeros_resume.application.versions import StartResume, Versions
 
 
@@ -27,6 +28,7 @@ class Settings(DatabaseSettings):
     oidc_jwks_url: AnyHttpUrl
     profile_api_base_url: AnyHttpUrl | None = None
     job_api_base_url: AnyHttpUrl | None = None
+    matching_api_base_url: AnyHttpUrl | None = None
     resume_s3_bucket: str | None = Field(
         default=None, pattern=r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$"
     )
@@ -41,6 +43,7 @@ class Settings(DatabaseSettings):
         "profile_api_base_url",
         "job_api_base_url",
         "resume_s3_endpoint",
+        "matching_api_base_url",
     )
     @classmethod
     def trusted_address(cls, url: AnyHttpUrl | None) -> AnyHttpUrl | None:
@@ -73,6 +76,7 @@ def create() -> FastAPI:
         client,
         str(config.profile_api_base_url) if config.profile_api_base_url else None,
         str(config.job_api_base_url) if config.job_api_base_url else None,
+        str(config.matching_api_base_url) if config.matching_api_base_url else None,
     )
     versions = Versions(SqlVersions(engine))
     drafts = GenerateDraft(sources)
@@ -110,4 +114,5 @@ def create() -> FastAPI:
         close,
         drafts=drafts,
         exports=exports,
+        recommended=RecommendationResumes(sources, drafts, exports, versions) if exports else None,
     )

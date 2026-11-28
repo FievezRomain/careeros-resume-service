@@ -7,7 +7,15 @@ from pydantic import SecretStr
 from careeros_resume.application.drafts import DraftInputInvalid, GenerateDraft, SourceInvalid
 from careeros_resume.application.versions import Actor, Denied, NotFound, Versions
 from careeros_resume.domain.draft import DraftRequest, ResumeDraft
-from careeros_resume.domain.version import Artifact, ArtifactFormat, Contract, Registration, Version
+from careeros_resume.domain.version import (
+    Artifact,
+    ArtifactFormat,
+    Contract,
+    RecommendationEvidence,
+    RecommendationRegistration,
+    Registration,
+    Version,
+)
 
 EXPORT_NAMESPACE = uuid5(NAMESPACE_URL, "https://careeros.dev/resume-exports/v1")
 MAX_ARTIFACT_BYTES = 16 * 1024 * 1024
@@ -61,6 +69,23 @@ class ResumeExports:
         if "resume:versions:write" not in actor.scopes:
             raise Denied
         draft = self._drafts.execute(actor, credential, request, correlation_id)
+        return self.render(actor, resume_id, key, draft)
+
+    def find(self, actor: Actor, resume_id: UUID, key: UUID) -> Version | None:
+        return self._versions.find(
+            actor, resume_id, uuid5(_scope(actor, resume_id), f"export/{key}")
+        )
+
+    def render(
+        self,
+        actor: Actor,
+        resume_id: UUID,
+        key: UUID,
+        draft: ResumeDraft,
+        evidence: RecommendationEvidence | None = None,
+    ) -> tuple[Version, bool]:
+        if "resume:versions:write" not in actor.scopes:
+            raise Denied
         documents = self._renderer.render(draft)
         if tuple(document.format for document in documents) != ("pdf", "docx"):
             raise SourceInvalid
@@ -83,6 +108,13 @@ class ResumeExports:
             opportunity_version_id=draft.opportunity_version_id,
             artifacts=descriptors,
         )
+        if evidence is not None:
+            registration = RecommendationRegistration(
+                profile_snapshot_id=draft.profile_snapshot_id,
+                opportunity_version_id=draft.opportunity_version_id,
+                artifacts=descriptors,
+                recommendation=evidence,
+            )
         fingerprint = sha256(registration.model_dump_json().encode()).hexdigest()
         for artifact, document in zip(descriptors, documents, strict=True):
             self._artifacts.write(scope, artifact, document.data, fingerprint)

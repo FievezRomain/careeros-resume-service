@@ -3,7 +3,7 @@ from uuid import UUID
 
 from pydantic import Field
 
-from careeros_resume.domain.version import Contract, Registration, Version, VersionPage
+from careeros_resume.domain.version import Approval, Contract, Registration, Version, VersionPage
 
 
 class Actor(Contract):
@@ -33,6 +33,12 @@ class VersionRepository(Protocol):
 
     def list(self, actor: Actor, resume_id: UUID, after: int, limit: int) -> VersionPage: ...
 
+    def find(self, actor: Actor, resume_id: UUID, key: UUID) -> Version | None: ...
+
+    def approval(self, actor: Actor, resume_id: UUID, number: int) -> Approval | None: ...
+
+    def approve(self, actor: Actor, resume_id: UUID, number: int, pdf_sha256: str) -> Approval: ...
+
 
 class Versions:
     def __init__(self, repository: VersionRepository) -> None:
@@ -54,6 +60,21 @@ class Versions:
         if "resume:versions:read" not in actor.scopes:
             raise Denied
         return self._repository.list(actor, resume_id, after, limit)
+
+    def find(self, actor: Actor, resume_id: UUID, key: UUID) -> Version | None:
+        if "resume:versions:write" not in actor.scopes:
+            raise Denied
+        return self._repository.find(actor, resume_id, key)
+
+    def approval(self, actor: Actor, resume_id: UUID, number: int) -> Approval | None:
+        if "resume:versions:read" not in actor.scopes:
+            raise Denied
+        return self._repository.approval(actor, resume_id, number)
+
+    def approve(self, actor: Actor, resume_id: UUID, number: int, pdf_sha256: str) -> Approval:
+        if "resume:versions:approve" not in actor.scopes:
+            raise Denied
+        return self._repository.approve(actor, resume_id, number, pdf_sha256)
 
 
 class MigrationRunner(Protocol):

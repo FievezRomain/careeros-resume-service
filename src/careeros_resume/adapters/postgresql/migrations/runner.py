@@ -5,6 +5,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import (
     Column,
     Engine,
+    ForeignKeyConstraint,
     Integer,
     MetaData,
     String,
@@ -17,7 +18,8 @@ from sqlalchemy import (
     text,
 )
 
-HEAD = "0001_resume_versions"
+BASE = "0001_resume_versions"
+HEAD = "0002_resume_approvals"
 schema = MetaData()
 ledger = Table("resume_schema", MetaData(), Column("revision", String(80), primary_key=True))
 documents = Table(
@@ -37,6 +39,24 @@ versions = Table(
     Column("request_key", String(36), nullable=False),
     Column("payload", Text, nullable=False),
     UniqueConstraint("tenant_id", "account_id", "resume_id", "request_key"),
+)
+approvals = Table(
+    "resume_approvals",
+    schema,
+    Column("tenant_id", String(36), primary_key=True),
+    Column("account_id", String(36), primary_key=True),
+    Column("resume_id", String(36), primary_key=True),
+    Column("number", Integer, primary_key=True),
+    Column("payload", Text, nullable=False),
+    ForeignKeyConstraint(
+        ["tenant_id", "account_id", "resume_id", "number"],
+        [
+            "resume_versions.tenant_id",
+            "resume_versions.account_id",
+            "resume_versions.resume_id",
+            "resume_versions.number",
+        ],
+    ),
 )
 
 
@@ -63,9 +83,15 @@ class SqlMigrations:
             if connection.dialect.name == "postgresql":
                 connection.execute(text("SELECT pg_advisory_xact_lock(851270001)"))
             ledger.create(connection, checkfirst=True)
-            if not tuple(connection.scalars(select(ledger.c.revision))):
+            applied: tuple[str, ...] = tuple(connection.scalars(select(ledger.c.revision)))
+            if not applied:
                 schema.create_all(connection, checkfirst=False)
                 connection.execute(ledger.insert().values(revision=HEAD))
+            elif applied == (BASE,):
+                approvals.create(connection, checkfirst=False)
+                connection.execute(
+                    ledger.update().where(ledger.c.revision == BASE).values(revision=HEAD)
+                )
 
     def verify(self) -> bool:
         with self._engine.connect() as connection:
