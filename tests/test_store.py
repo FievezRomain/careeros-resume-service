@@ -8,7 +8,13 @@ import pytest
 from sqlalchemy import Engine, create_engine
 from sqlalchemy.engine import make_url
 
-from careeros_resume.adapters.postgresql.migrations.runner import SqlMigrations
+from careeros_resume.adapters.postgresql.migrations.runner import (
+    BASE,
+    SqlMigrations,
+    documents,
+    ledger,
+    versions,
+)
 from careeros_resume.adapters.postgresql.store import SqlVersions
 from careeros_resume.application.versions import Actor, NotFound, RegistrationConflict, StartResume
 from careeros_resume.domain.version import Artifact, Registration
@@ -39,6 +45,25 @@ def test_migration_applies_verifies_and_rolls_back(engine: Engine) -> None:
     assert runner.verify()
     runner.downgrade()
     assert not runner.verify()
+
+
+def test_approval_migration_preserves_registered_versions(engine: Engine) -> None:
+    with engine.begin() as connection:
+        ledger.create(connection)
+        documents.create(connection)
+        versions.create(connection)
+        connection.execute(ledger.insert().values(revision=BASE))
+    store = SqlVersions(engine)
+    actor = Actor(account_id=UUID(int=1), tenant_id=UUID(int=2))
+    resume = UUID(int=3)
+    request = Registration(
+        profile_snapshot_id=UUID(int=4),
+        artifacts=(Artifact(format="pdf", object_key=UUID(int=5), sha256="a" * 64, byte_size=10),),
+    )
+    original, _ = store.register(actor, resume, UUID(int=6), request)
+    StartResume(SqlMigrations(engine)).execute()
+    assert store.get(actor, resume, 1) == original
+    assert store.approval(actor, resume, 1) is None
 
 
 def test_concurrent_registrations_and_replays_are_atomic(engine: Engine) -> None:

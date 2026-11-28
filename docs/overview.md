@@ -79,6 +79,31 @@ owned artifact after validating its stored size and SHA-256. It requires
 `resume:versions:read`. A missing artifact returns 404 and damaged content
 returns 502. Each artifact is bounded to 16 MiB.
 
+## Recommendation resume review
+
+`POST /v1/recommendation-resumes` accepts an evaluation, recommendation, job
+group, opportunity version, profile snapshot and criteria version plus a UUID
+`Idempotency-Key`. The recommendation ID identifies the resume. The service
+compares the pins to the owned Matching response, checks the full-text job,
+and renders only confirmed facts evidenced by the evaluation. Each selected
+fact records its requirement IDs and fingerprint. Missing and partial findings
+are listed in the review.
+
+The caller needs the draft and version-write scopes plus
+`matching:recommendations:read`. Configure `MATCHING_API_BASE_URL` alongside
+the Profile, Jobs and S3 settings. A replay returns its immutable version.
+Regeneration with a new key creates another version. Stale pins and changed
+live facts return 409 with `stale_snapshot`. Missing facts and link-only
+sources return 422 with `missing_facts` or `full_text_required`.
+
+`GET /v1/resumes/{resume_id}/versions/{number}/review` checks current profile
+facts. `POST /v1/resumes/{resume_id}/versions/{number}/approval` requires
+`resume:versions:approve`, read access to the version and profile, and an
+explicit `approved: true` with the previewed `pdfSha256`. The first approval
+is persisted separately from the document version. A later correction
+preserves that receipt and makes `eligibleForPackage` false. Package consumers
+check this field again at the time of use.
+
 ## Contract rules
 
 - APIs and events are versioned.

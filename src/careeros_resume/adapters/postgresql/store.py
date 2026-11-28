@@ -6,9 +6,9 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.sql.elements import ColumnElement
 
-from careeros_resume.adapters.postgresql.migrations.runner import documents, versions
+from careeros_resume.adapters.postgresql.migrations.runner import approvals, documents, versions
 from careeros_resume.application.versions import Actor, NotFound, RegistrationConflict
-from careeros_resume.domain.version import Registration, Version, VersionPage
+from careeros_resume.domain.version import Approval, Registration, Version, VersionPage
 
 
 def _scope(table: Table, owner: dict[str, str]) -> ColumnElement[bool]:
@@ -44,7 +44,7 @@ class SqlVersions:
             if previous is not None:
                 current = Version.model_validate_json(previous)
                 if (
-                    current.model_dump(include=set(Registration.model_fields))
+                    current.model_dump(include=set(type(request).model_fields))
                     != request.model_dump()
                 ):
                     raise RegistrationConflict
@@ -79,6 +79,41 @@ class SqlVersions:
         if payload is None:
             raise NotFound
         return Version.model_validate_json(payload)
+
+    def find(self, actor: Actor, resume_id: UUID, key: UUID) -> Version | None:
+        with self._engine.connect() as connection:
+            payload: str | None = connection.scalar(
+                select(versions.c.payload).where(
+                    _scope(versions, _owner(actor, resume_id)), versions.c.request_key == str(key)
+                )
+            )
+        return Version.model_validate_json(payload) if payload is not None else None
+
+    def approval(self, actor: Actor, resume_id: UUID, number: int) -> Approval | None:
+        with self._engine.connect() as connection:
+            payload: str | None = connection.scalar(
+                select(approvals.c.payload).where(
+                    _scope(approvals, _owner(actor, resume_id)), approvals.c.number == number
+                )
+            )
+        return Approval.model_validate_json(payload) if payload is not None else None
+
+    def approve(self, actor: Actor, resume_id: UUID, number: int, pdf_sha256: str) -> Approval:
+        owner = _owner(actor, resume_id)
+        approval = Approval(approved_at=datetime.now(UTC), pdf_sha256=pdf_sha256)
+        with self._engine.begin() as connection:
+            insert = pg_insert if connection.dialect.name == "postgresql" else sqlite_insert
+            connection.execute(
+                insert(approvals)
+                .values(**owner, number=number, payload=approval.model_dump_json())
+                .on_conflict_do_nothing()
+            )
+            saved: str = connection.execute(
+                select(approvals.c.payload).where(
+                    _scope(approvals, owner), approvals.c.number == number
+                )
+            ).scalar_one()
+        return Approval.model_validate_json(saved)
 
     def list(self, actor: Actor, resume_id: UUID, after: int, limit: int) -> VersionPage:
         owner = _owner(actor, resume_id)
