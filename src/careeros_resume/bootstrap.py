@@ -7,13 +7,13 @@ import jwt
 from botocore.config import Config
 from fastapi import FastAPI
 from pydantic import AnyHttpUrl, Field, FilePath, field_validator
-from sqlalchemy import create_engine
 
 from careeros_resume.adapters.artifact_storage import S3Artifacts
 from careeros_resume.adapters.documents import DocumentRenderer
 from careeros_resume.adapters.draft_sources import HttpDraftSources
 from careeros_resume.adapters.http import create_app
 from careeros_resume.adapters.oidc import OidcVerifier
+from careeros_resume.adapters.postgresql.engine import create_database_engine
 from careeros_resume.adapters.postgresql.migrations.runner import DatabaseSettings, SqlMigrations
 from careeros_resume.adapters.postgresql.store import SqlVersions
 from careeros_resume.application.drafts import GenerateDraft
@@ -65,9 +65,7 @@ def create() -> FastAPI:
         handler.setFormatter(logging.Formatter("%(message)s"))
         logger.addHandler(handler)
     logger.propagate = False
-    engine = create_engine(
-        config.resume_database_url.get_secret_value(), pool_pre_ping=True, hide_parameters=True
-    )
+    engine = create_database_engine(config.resume_database_url.get_secret_value())
     verifier = OidcVerifier(
         jwt.PyJWKClient(str(config.oidc_jwks_url), timeout=5),
         str(config.oidc_issuer).rstrip("/"),

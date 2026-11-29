@@ -12,11 +12,12 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
-    create_engine,
     inspect,
     select,
     text,
 )
+
+from careeros_resume.adapters.postgresql.engine import create_database_engine
 
 BASE = "0001_resume_versions"
 HEAD = "0002_resume_approvals"
@@ -123,9 +124,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Migrate the owned resume database")
     parser.add_argument("operation", choices=("upgrade", "downgrade"))
     args = parser.parse_args()
-    engine = create_engine(
-        DatabaseSettings().resume_database_url.get_secret_value(), hide_parameters=True
-    )
+    engine = create_database_engine(DatabaseSettings().resume_database_url.get_secret_value())
     try:
         migrations = SqlMigrations(engine)
         if args.operation == "upgrade":

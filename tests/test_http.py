@@ -6,10 +6,11 @@ from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.exc import OperationalError
 
 from careeros_resume.adapters.http import create_app
+from careeros_resume.adapters.postgresql.engine import create_database_engine
 from careeros_resume.adapters.postgresql.migrations.runner import SqlMigrations
 from careeros_resume.adapters.postgresql.store import SqlVersions
 from careeros_resume.application.versions import Actor, StartResume, Versions
@@ -24,6 +25,24 @@ class FixtureVerifier:
             tenant_id=UUID(int=10),
             scopes=("resume:versions:read", "resume:versions:write"),
         )
+
+
+def test_engine_omits_bind_values_from_sql_logs(caplog: pytest.LogCaptureFixture) -> None:
+    marker = "synthetic-private-value"
+    engine = create_database_engine("sqlite+pysqlite:///:memory:")
+    try:
+        with (
+            caplog.at_level(logging.INFO, logger="sqlalchemy.engine"),
+            engine.connect() as connection,
+        ):
+            assert (
+                connection.execute(text("SELECT :value"), {"value": marker}).scalar_one() == marker
+            )
+
+        assert "SELECT ?" in caplog.text
+        assert marker not in caplog.text
+    finally:
+        engine.dispose()
 
 
 def test_http_contract_and_redacted_request_log(
