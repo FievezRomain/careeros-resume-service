@@ -10,7 +10,7 @@ from fastapi import FastAPI, Header, HTTPException, Path, Query, Request, Respon
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, Field, SecretStr
+from pydantic import AwareDatetime, BaseModel, Field, SecretStr
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.base import RequestResponseEndpoint
 
@@ -32,12 +32,15 @@ from careeros_resume.application.versions import (
 )
 from careeros_resume.domain.draft import DraftRequest, ResumeDraft
 from careeros_resume.domain.version import (
+    Approval,
     ApprovalRequest,
     ArtifactFormat,
     Contract,
     MissingRequirement,
+    RecommendationEvidence,
     RecommendationPins,
     Registration,
+    ResumeExportCursor,
     Version,
     VersionPage,
     VersionReview,
@@ -56,6 +59,29 @@ class TokenVerifier(Protocol):
 
 class Health(BaseModel):
     status: Literal["alive", "ready"]
+
+
+class ArtifactDownload(Contract):
+    format: ArtifactFormat
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    byte_size: int = Field(gt=0)
+    download_path: str
+
+
+class ExportedResumeVersion(Contract):
+    resume_id: UUID
+    version: int = Field(gt=0)
+    created_at: AwareDatetime
+    profile_snapshot_id: UUID
+    opportunity_version_id: UUID | None
+    recommendation: RecommendationEvidence | None
+    approval: Approval | None
+    artifacts: tuple[ArtifactDownload, ...]
+
+
+class ResumeExport(Contract):
+    items: tuple[ExportedResumeVersion, ...]
+    next_after: ResumeExportCursor | None
 
 
 class Problem(Contract):
@@ -348,6 +374,63 @@ def create_app(
             media_type=MEDIA_TYPES[format],
             headers={"Content-Disposition": f'attachment; filename="resume.{format}"'},
         )
+
+    @app.get(
+        "/v1/resumes/export",
+        responses={
+            200: {
+                "headers": {"Cache-Control": {"schema": {"type": "string", "const": "no-store"}}}
+            },
+            **error_docs(401, 403, 422, 503),
+        },
+    )
+    def export_resumes(
+        actor: Annotated[Actor, Security(authenticate)],
+        after_resume_id: Annotated[UUID | None, Query(alias="afterResumeId")] = None,
+        after_version: Annotated[
+            int | None, Query(alias="afterVersion", ge=1, le=2**31 - 1)
+        ] = None,
+        limit: Limit = 50,
+    ) -> ResumeExport:
+        """List owned versions and download references for an account export."""
+        after = None
+        if after_resume_id is not None and after_version is not None:
+            after = ResumeExportCursor(resume_id=after_resume_id, version=after_version)
+        elif after_resume_id is not None or after_version is not None:
+            raise HTTPException(422)
+        page = versions.export(actor, after, limit)
+        items = []
+        for record in page.items:
+            version = record.version
+            artifacts = tuple(
+                ArtifactDownload(
+                    format=artifact.format,
+                    sha256=artifact.sha256,
+                    byte_size=artifact.byte_size,
+                    download_path=str(
+                        app.url_path_for(
+                            "download_artifact",
+                            resume_id=str(version.resume_id),
+                            number=str(version.version),
+                            format=artifact.format,
+                        )
+                    ),
+                )
+                for artifact in version.artifacts
+            )
+            items.append(
+                ExportedResumeVersion(
+                    resume_id=version.resume_id,
+                    version=version.version,
+                    created_at=version.created_at,
+                    profile_snapshot_id=version.profile_snapshot_id,
+                    opportunity_version_id=version.opportunity_version_id,
+                    recommendation=version.recommendation,
+                    approval=record.approval,
+                    artifacts=artifacts,
+                )
+            )
+        return ResumeExport(items=tuple(items), next_after=page.next_after)
 
     @app.post(
         "/v1/resumes/{resume_id}/versions",

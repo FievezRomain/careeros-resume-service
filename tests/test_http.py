@@ -80,8 +80,18 @@ def test_http_contract_and_redacted_request_log(
         assert bad.headers["content-type"] == "application/problem+json"
         assert bad.json()["correlationId"] == bad.headers["x-correlation-id"]
         assert bad.headers["cache-control"] == "no-store"
-        contract = app.openapi()["paths"]["/v1/resumes/{resume_id}/versions"]["post"]
+        paths = app.openapi()["paths"]
+        contract = paths["/v1/resumes/{resume_id}/versions"]["post"]
         assert "application/problem+json" in contract["responses"]["422"]["content"]
+        export_docs = paths["/v1/resumes/export"]["get"]
+        assert {parameter["name"] for parameter in export_docs["parameters"]} == {
+            "afterResumeId",
+            "afterVersion",
+            "limit",
+        }
+        assert export_docs["responses"]["200"]["headers"]["Cache-Control"]["schema"]["const"] == (
+            "no-store"
+        )
     assert bad.headers["x-correlation-id"] in caplog.text
     for private in ("synthetic-owner", "private content", str(UUID(int=3))):
         assert private not in caplog.text

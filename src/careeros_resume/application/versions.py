@@ -3,7 +3,15 @@ from uuid import UUID
 
 from pydantic import Field
 
-from careeros_resume.domain.version import Approval, Contract, Registration, Version, VersionPage
+from careeros_resume.domain.version import (
+    Approval,
+    Contract,
+    OwnedResumeVersionPage,
+    Registration,
+    ResumeExportCursor,
+    Version,
+    VersionPage,
+)
 
 
 class Actor(Contract):
@@ -33,6 +41,10 @@ class VersionRepository(Protocol):
 
     def list(self, actor: Actor, resume_id: UUID, after: int, limit: int) -> VersionPage: ...
 
+    def export(
+        self, actor: Actor, after: ResumeExportCursor | None, limit: int
+    ) -> OwnedResumeVersionPage: ...
+
     def find(self, actor: Actor, resume_id: UUID, key: UUID) -> Version | None: ...
 
     def approval(self, actor: Actor, resume_id: UUID, number: int) -> Approval | None: ...
@@ -60,6 +72,13 @@ class Versions:
         if "resume:versions:read" not in actor.scopes:
             raise Denied
         return self._repository.list(actor, resume_id, after, limit)
+
+    def export(
+        self, actor: Actor, after: ResumeExportCursor | None, limit: int
+    ) -> OwnedResumeVersionPage:
+        if "resume:versions:read" not in actor.scopes:
+            raise Denied
+        return self._repository.export(actor, after, limit)
 
     def find(self, actor: Actor, resume_id: UUID, key: UUID) -> Version | None:
         if "resume:versions:write" not in actor.scopes:
