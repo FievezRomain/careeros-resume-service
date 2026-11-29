@@ -34,6 +34,19 @@ Resume templates, document versions and generation provenance.
   in a transaction. Startup applies and verifies the adapter-owned schema before
   readiness. Live and ready endpoints are available under `/health`.
 
+## Resume account export
+
+`GET /v1/resumes/export` requires `resume:versions:read` and lists registered
+versions owned by the authenticated account in its tenant. It returns provenance,
+retained approval receipts and authenticated artifact download paths together
+with the file sizes and SHA-256 digests. Use the returned paths to download
+available files through the existing integrity checks.
+
+The JSON response uses `Cache-Control: no-store` and orders items by resume UUID
+and version. Supply both `afterResumeId` and `afterVersion` from `nextAfter` to
+continue. The maximum page size is 100 and the default is 50. The last page
+returns `nextAfter: null`. Object storage keys and registration keys are omitted.
+
 ## Grounded resume drafts
 
 `POST /v1/resume-drafts` accepts `profileSnapshotId`, optional

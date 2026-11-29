@@ -17,7 +17,7 @@ from careeros_resume.adapters.postgresql.migrations.runner import (
 )
 from careeros_resume.adapters.postgresql.store import SqlVersions
 from careeros_resume.application.versions import Actor, NotFound, RegistrationConflict, StartResume
-from careeros_resume.domain.version import Artifact, Registration
+from careeros_resume.domain.version import Artifact, Registration, ResumeExportCursor
 
 
 @pytest.fixture(params=["sqlite", "postgresql"])
@@ -64,6 +64,36 @@ def test_approval_migration_preserves_registered_versions(engine: Engine) -> Non
     StartResume(SqlMigrations(engine)).execute()
     assert store.get(actor, resume, 1) == original
     assert store.approval(actor, resume, 1) is None
+
+
+def test_export_versions_pages_by_resume_and_version_with_owned_approvals(engine: Engine) -> None:
+    StartResume(SqlMigrations(engine)).execute()
+    store = SqlVersions(engine)
+    owner = Actor(account_id=UUID(int=1), tenant_id=UUID(int=2))
+    outsiders = (
+        owner.model_copy(update={"account_id": UUID(int=3)}),
+        owner.model_copy(update={"tenant_id": UUID(int=4)}),
+    )
+    first_resume, second_resume = UUID(int=5), UUID(int=6)
+    registration = Registration(
+        profile_snapshot_id=UUID(int=7),
+        artifacts=(Artifact(format="pdf", object_key=UUID(int=8), sha256="a" * 64, byte_size=10),),
+    )
+    first, _ = store.register(owner, first_resume, UUID(int=9), registration)
+    second, _ = store.register(owner, first_resume, UUID(int=10), registration)
+    third, _ = store.register(owner, second_resume, UUID(int=11), registration)
+    approval = store.approve(owner, first_resume, 1, registration.artifacts[0].sha256)
+    for outsider in outsiders:
+        store.register(outsider, first_resume, UUID(int=9), registration)
+
+    page = store.export(owner, None, 1)
+    assert [(item.version, item.approval) for item in page.items] == [(first, approval)]
+    assert page.next_after == ResumeExportCursor(resume_id=first_resume, version=1)
+    tail = store.export(owner, page.next_after, 2)
+    assert [(item.version, item.approval) for item in tail.items] == [(second, None), (third, None)]
+    assert tail.next_after is None
+    for outsider in outsiders:
+        assert [item.approval for item in store.export(outsider, None, 10).items] == [None]
 
 
 def test_concurrent_registrations_and_replays_are_atomic(engine: Engine) -> None:

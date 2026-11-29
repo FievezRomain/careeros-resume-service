@@ -89,6 +89,21 @@ class Approval(Contract):
     pdf_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
+class ResumeExportCursor(Contract):
+    resume_id: UUID
+    version: int = Field(ge=1, le=2**31 - 1)
+
+
+class OwnedResumeVersion(Contract):
+    version: Version
+    approval: Approval | None
+
+
+class OwnedResumeVersionPage(Contract):
+    items: tuple[OwnedResumeVersion, ...]
+    next_after: ResumeExportCursor | None = None
+
+
 class VersionReview(Contract):
     version: Version
     current: bool

@@ -1,26 +1,35 @@
 from datetime import UTC, datetime
+from typing import cast
 from uuid import UUID
 
-from sqlalchemy import Engine, Table, and_, select
+from sqlalchemy import Engine, Table, and_, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.sql.elements import ColumnElement
 
 from careeros_resume.adapters.postgresql.migrations.runner import approvals, documents, versions
 from careeros_resume.application.versions import Actor, NotFound, RegistrationConflict
-from careeros_resume.domain.version import Approval, Registration, Version, VersionPage
+from careeros_resume.domain.version import (
+    Approval,
+    OwnedResumeVersion,
+    OwnedResumeVersionPage,
+    Registration,
+    ResumeExportCursor,
+    Version,
+    VersionPage,
+)
 
 
 def _scope(table: Table, owner: dict[str, str]) -> ColumnElement[bool]:
     return and_(*(table.c[field] == identifier for field, identifier in owner.items()))
 
 
+def _account(actor: Actor) -> dict[str, str]:
+    return {"tenant_id": str(actor.tenant_id), "account_id": str(actor.account_id)}
+
+
 def _owner(actor: Actor, resume_id: UUID) -> dict[str, str]:
-    return {
-        "tenant_id": str(actor.tenant_id),
-        "account_id": str(actor.account_id),
-        "resume_id": str(resume_id),
-    }
+    return {**_account(actor), "resume_id": str(resume_id)}
 
 
 class SqlVersions:
@@ -114,6 +123,48 @@ class SqlVersions:
                 )
             ).scalar_one()
         return Approval.model_validate_json(saved)
+
+    def export(
+        self, actor: Actor, after: ResumeExportCursor | None, limit: int
+    ) -> OwnedResumeVersionPage:
+        approval_key = and_(
+            *(
+                approvals.c[field] == versions.c[field]
+                for field in ("tenant_id", "account_id", "resume_id", "number")
+            )
+        )
+        statement = (
+            select(
+                cast("ColumnElement[str]", versions.c.payload),
+                cast("ColumnElement[str | None]", approvals.c.payload),
+            )
+            .select_from(versions.outerjoin(approvals, approval_key))
+            .where(_scope(versions, _account(actor)))
+            .order_by(versions.c.resume_id, versions.c.number)
+            .limit(limit + 1)
+        )
+        if after is not None:
+            resume_id = str(after.resume_id)
+            statement = statement.where(
+                or_(
+                    versions.c.resume_id > resume_id,
+                    and_(versions.c.resume_id == resume_id, versions.c.number > after.version),
+                )
+            )
+        with self._engine.connect() as connection:
+            rows = connection.execute(statement).all()
+        items = tuple(
+            OwnedResumeVersion(
+                version=Version.model_validate_json(payload),
+                approval=Approval.model_validate_json(receipt) if receipt is not None else None,
+            )
+            for payload, receipt in rows[:limit]
+        )
+        next_after = None
+        if len(rows) > limit:
+            last = items[-1].version
+            next_after = ResumeExportCursor(resume_id=last.resume_id, version=last.version)
+        return OwnedResumeVersionPage(items=items, next_after=next_after)
 
     def list(self, actor: Actor, resume_id: UUID, after: int, limit: int) -> VersionPage:
         owner = _owner(actor, resume_id)
