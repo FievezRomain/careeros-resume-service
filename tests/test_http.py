@@ -1,11 +1,13 @@
 import logging
 from pathlib import Path
+from traceback import format_exception
 from unittest.mock import Mock
 from uuid import UUID
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
+from sqlalchemy.exc import OperationalError
 
 from careeros_resume.adapters.http import create_app
 from careeros_resume.adapters.postgresql.migrations.runner import SqlMigrations
@@ -64,6 +66,51 @@ def test_http_contract_and_redacted_request_log(
     assert bad.headers["x-correlation-id"] in caplog.text
     for private in ("synthetic-owner", "private content", str(UUID(int=3))):
         assert private not in caplog.text
+
+
+def test_version_read_redacts_persistence_failure(caplog: pytest.LogCaptureFixture) -> None:
+    markers = ("synthetic-statement", "synthetic-parameter", "synthetic-driver-detail")
+    failure = OperationalError(markers[0], {"value": markers[1]}, RuntimeError(markers[2]))
+    repository = Mock()
+    repository.get.side_effect = failure
+    app = create_app(Versions(repository), StartResume(Mock()), FixtureVerifier())
+    correlation_id = str(UUID(int=7))
+    with TestClient(app) as api:
+        response = api.get(
+            f"/v1/resumes/{UUID(int=3)}/versions/1",
+            headers={"Authorization": "Bearer synthetic-owner", "X-Correlation-ID": correlation_id},
+        )
+        schema = api.get("/openapi.json").json()
+
+    response_docs = schema["paths"]["/v1/resumes/{resume_id}/versions/{number}"]["get"][
+        "responses"
+    ]["503"]
+    assert "application/problem+json" in response_docs["content"]
+
+    assert response.status_code == 503
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.headers["x-correlation-id"] == correlation_id
+    assert response.json()["correlationId"] == correlation_id
+    assert response.json()["code"] == "persistence_unavailable"
+    assert "persistence_failure" in caplog.text
+    assert correlation_id in caplog.text
+    for marker in markers:
+        assert marker not in response.text
+        assert marker not in caplog.text
+
+
+def test_startup_redacts_persistence_failure() -> None:
+    migrations = Mock()
+    migrations.apply_pending.side_effect = OperationalError(
+        "synthetic-statement", {"value": "synthetic-parameter"}, RuntimeError("synthetic-driver")
+    )
+    app = create_app(Versions(Mock()), StartResume(migrations), FixtureVerifier())
+    with (
+        pytest.raises(RuntimeError, match="Persistence startup failed") as raised,
+        TestClient(app),
+    ):
+        pytest.fail("startup accepted a persistence failure")
+    assert "synthetic-" not in "".join(format_exception(raised.value))
 
 
 def test_http_never_starts_if_the_migrations_are_incomplete() -> None:

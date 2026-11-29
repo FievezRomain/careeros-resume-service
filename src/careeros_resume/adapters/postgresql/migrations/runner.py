@@ -123,7 +123,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Migrate the owned resume database")
     parser.add_argument("operation", choices=("upgrade", "downgrade"))
     args = parser.parse_args()
-    engine = create_engine(DatabaseSettings().resume_database_url.get_secret_value())
+    engine = create_engine(
+        DatabaseSettings().resume_database_url.get_secret_value(), hide_parameters=True
+    )
     try:
         migrations = SqlMigrations(engine)
         if args.operation == "upgrade":
