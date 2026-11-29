@@ -11,6 +11,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, Field, SecretStr
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.base import RequestResponseEndpoint
 
 from careeros_resume.application.drafts import (
@@ -132,6 +133,8 @@ def create_app(
         try:
             startup.execute()
             yield
+        except SQLAlchemyError:
+            raise RuntimeError("Persistence startup failed.") from None
         finally:
             if close is not None:
                 close()
@@ -154,6 +157,18 @@ def create_app(
     @app.exception_handler(HTTPException)
     async def http_error(request: Request, exc: HTTPException) -> Response:
         return problem(request, exc.status_code, dict(exc.headers) if exc.headers else None)
+
+    @app.exception_handler(SQLAlchemyError)
+    async def persistence_failure(request: Request, _: SQLAlchemyError) -> Response:
+        log.warning(
+            json.dumps(
+                {
+                    "event": "persistence_failure",
+                    "correlation_id": str(request.state.correlation_id),
+                }
+            )
+        )
+        return problem(request, 503, code="persistence_unavailable")
 
     @app.exception_handler(RequestValidationError)
     async def invalid(request: Request, _: RequestValidationError) -> Response:
@@ -339,7 +354,7 @@ def create_app(
         status_code=201,
         responses={
             200: {"model": Version, "description": "Idempotent replay"},
-            **error_docs(401, 403, 409, 422),
+            **error_docs(401, 403, 409, 422, 503),
         },
     )
     def register(
@@ -354,13 +369,15 @@ def create_app(
         response.headers["Location"] = f"/v1/resumes/{resume_id}/versions/{version.version}"
         return version
 
-    @app.get("/v1/resumes/{resume_id}/versions/{number}", responses=error_docs(401, 403, 404, 422))
+    @app.get(
+        "/v1/resumes/{resume_id}/versions/{number}", responses=error_docs(401, 403, 404, 422, 503)
+    )
     def get_version(
         resume_id: UUID, number: Number, actor: Annotated[Actor, Security(authenticate)]
     ) -> Version:
         return versions.get(actor, resume_id, number)
 
-    @app.get("/v1/resumes/{resume_id}/versions", responses=error_docs(401, 403, 404, 422))
+    @app.get("/v1/resumes/{resume_id}/versions", responses=error_docs(401, 403, 404, 422, 503))
     def list_versions(
         resume_id: UUID,
         actor: Annotated[Actor, Security(authenticate)],

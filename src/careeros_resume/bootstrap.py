@@ -65,7 +65,9 @@ def create() -> FastAPI:
         handler.setFormatter(logging.Formatter("%(message)s"))
         logger.addHandler(handler)
     logger.propagate = False
-    engine = create_engine(config.resume_database_url.get_secret_value(), pool_pre_ping=True)
+    engine = create_engine(
+        config.resume_database_url.get_secret_value(), pool_pre_ping=True, hide_parameters=True
+    )
     verifier = OidcVerifier(
         jwt.PyJWKClient(str(config.oidc_jwks_url), timeout=5),
         str(config.oidc_issuer).rstrip("/"),
